@@ -8,13 +8,13 @@ import {
   LogIn,
   LogOut,
   Save,
-  Sparkles,
   Utensils,
 } from 'lucide-react';
 import { AttendanceRecord, PunchField, WorkSettings } from '../types';
 import {
   buildTimestampForDate,
   calculateDailyBreakdown,
+  calculateReferenceLeaveOutcome,
   classifyDay,
   formatDateKey,
   formatMinutesAsDuration,
@@ -34,9 +34,8 @@ interface DashboardViewProps {
   metrics: ReturnType<typeof import('../utils/workTime').computeSmartMetrics>;
   onRecordPunch: (field: PunchField) => void;
   onSaveManualRecord: (record: AttendanceRecord) => void;
+  onCycleStartChange: (newStartDate: string) => void;
   onEditToday: () => void;
-  onLoadDemoData: () => void;
-  hasAnyRecords: boolean;
 }
 
 const PUNCH_ICONS: Record<PunchField, React.ComponentType<{ className?: string }>> = {
@@ -53,9 +52,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   metrics,
   onRecordPunch,
   onSaveManualRecord,
+  onCycleStartChange,
   onEditToday,
-  onLoadDemoData,
-  hasAnyRecords,
 }) => {
   const nowMs = now.getTime();
   const todayKey = formatDateKey(now);
@@ -72,9 +70,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [manualLunchIn, setManualLunchIn] = useState('');
   const [manualDayOut, setManualDayOut] = useState('');
   const [manualNextDay, setManualNextDay] = useState(false);
-  const [manualNote, setManualNote] = useState('');
   const [manualError, setManualError] = useState<string | null>(null);
   const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
+
+  // Reference leave time check state
+  const [refMorningIn, setRefMorningIn] = useState('09:30');
+  const [refLeaveTime, setRefLeaveTime] = useState('19:00');
 
   useEffect(() => {
     if (entryMode !== 'manual') return;
@@ -88,7 +89,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       existing?.morningIn != null &&
       new Date(existing.dayOut).getDate() !== new Date(existing.morningIn).getDate();
     setManualNextDay(Boolean(isNextDay));
-    setManualNote(existing?.note ?? '');
     setManualError(null);
   }, [entryMode, manualDate, recordsByDate]);
 
@@ -99,13 +99,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       lunchOut: manualLunchOut ? buildTimestampForDate(manualDate, manualLunchOut) : null,
       lunchIn: manualLunchIn ? buildTimestampForDate(manualDate, manualLunchIn) : null,
       dayOut: manualDayOut ? buildTimestampForDate(manualDate, manualDayOut, manualNextDay) : null,
-      note: manualNote.trim() || undefined,
     };
-  }, [manualDate, manualMorningIn, manualLunchOut, manualLunchIn, manualDayOut, manualNextDay, manualNote]);
+  }, [manualDate, manualMorningIn, manualLunchOut, manualLunchIn, manualDayOut, manualNextDay]);
 
   const manualPreview = useMemo(
     () => calculateDailyBreakdown(manualDraft, settings),
     [manualDraft, settings]
+  );
+
+  const referenceOutcome = useMemo(
+    () =>
+      calculateReferenceLeaveOutcome({
+        todayRecord,
+        todayKey,
+        refMorningInHHMM: refMorningIn,
+        refLeaveHHMM: refLeaveTime,
+        todayTargetMinutes: metrics.todayTargetMinutes,
+        completedBeforeTodayMinutes: metrics.completedBeforeTodayMinutes,
+        totalRequiredMinutes: metrics.totalRequiredMinutes,
+        remainingUpcomingDaysAfterToday: metrics.remainingUpcomingDaysAfterToday,
+        infoLunchMinutes: settings.infoLunchMinutes,
+      }),
+    [todayRecord, todayKey, refMorningIn, refLeaveTime, metrics, settings.infoLunchMinutes]
   );
 
   const dateDisplay = now.toLocaleDateString('en-US', {
@@ -150,7 +165,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Compact Header */}
+      {/* Compact Header with Day 1 Selector */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="text-lg font-semibold tracking-tight text-slate-900">{dateDisplay}</h2>
@@ -164,17 +179,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2.5">
-          {!hasAnyRecords && (
-            <button
-              type="button"
-              onClick={onLoadDemoData}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-slate-500" />
-              Demo Data
-            </button>
-          )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 shadow-xs">
+            <span className="font-medium">Day 1:</span>
+            <input
+              type="date"
+              value={settings.cycleStartDate}
+              onChange={(e) => {
+                if (e.target.value) onCycleStartChange(e.target.value);
+              }}
+              className="bg-transparent font-medium text-slate-900 focus:outline-none"
+            />
+          </label>
+
           <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 shadow-xs">
             <Clock className="h-3.5 w-3.5 text-slate-500" />
             <span className="text-sm font-semibold text-slate-900 tabular-nums">
@@ -444,10 +461,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex items-center gap-4 text-xs text-slate-600 tabular-nums">
                 <span>
-                  Work: <strong className="text-slate-900">{formatMinutesAsDuration(manualPreview.totalMinutes)}</strong>
+                  Work:{' '}
+                  <strong className="text-slate-900">
+                    {formatMinutesAsDuration(manualPreview.totalMinutes)}
+                  </strong>
                 </span>
                 <span>
-                  Lunch: <strong className="text-slate-700">{formatMinutesAsDuration(manualPreview.lunchMinutes)}</strong>
+                  Lunch:{' '}
+                  <strong className="text-slate-700">
+                    {formatMinutesAsDuration(manualPreview.lunchMinutes)}
+                  </strong>
                 </span>
               </div>
 
@@ -463,10 +486,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
       </section>
 
-      {/* Bottom 2-Column: Daily Pace & Today's Sessions */}
+      {/* Bottom 2-Column: Daily Pace (+ Reference Leave Balance) & Today's Sessions */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <h3 className="text-sm font-semibold text-slate-900">Daily Pace</h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900">Daily Pace</h3>
+            {metrics.predictedDayOutTimestamp != null && (
+              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 tabular-nums">
+                Target Out: {formatTimeDisplay(metrics.predictedDayOutTimestamp)}
+              </span>
+            )}
+          </div>
 
           <div className="mt-3.5 grid grid-cols-3 gap-3">
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -499,14 +529,60 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          {metrics.predictedDayOutTimestamp != null && (
-            <div className="mt-3 flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs">
-              <span className="font-medium text-emerald-900">Estimated Day Out</span>
-              <span className="font-semibold text-emerald-800 tabular-nums">
-                {formatTimeDisplay(metrics.predictedDayOutTimestamp)}
-              </span>
+          {/* Reference Leave Time Simulator */}
+          <div className="mt-3.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {todayRecord?.morningIn == null && (
+                  <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                    <span>In</span>
+                    <input
+                      type="time"
+                      value={refMorningIn}
+                      onChange={(e) => setRefMorningIn(e.target.value)}
+                      className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
+                    />
+                  </label>
+                )}
+
+                <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                  <span className="font-medium">Leave at</span>
+                  <input
+                    type="time"
+                    value={refLeaveTime}
+                    onChange={(e) => setRefLeaveTime(e.target.value)}
+                    className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              {referenceOutcome && (
+                <div className="flex items-center gap-3 text-xs tabular-nums">
+                  <span className="text-slate-600">
+                    Work:{' '}
+                    <strong className="text-slate-900">
+                      {formatMinutesAsDuration(referenceOutcome.projectedTodayMinutes)}
+                    </strong>
+                  </span>
+                  <span
+                    className={`rounded-md px-2 py-0.5 font-semibold ${
+                      referenceOutcome.balanceMinutes > 0
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : referenceOutcome.balanceMinutes < 0
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-slate-200 text-slate-800'
+                    }`}
+                  >
+                    {referenceOutcome.balanceMinutes === 0
+                      ? 'Balance: 0m'
+                      : `Balance: ${formatMinutesAsDuration(referenceOutcome.balanceMinutes, {
+                          signed: true,
+                        })}`}
+                  </span>
+                </div>
+              )}
             </div>
-          )}
+          </div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">

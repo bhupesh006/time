@@ -3,6 +3,7 @@ import {
   buildAttendanceCSV,
   buildTimestampForDate,
   calculateDailyBreakdown,
+  calculateReferenceLeaveOutcome,
   classifyDay,
   computeSmartMetrics,
   createDefaultSettings,
@@ -149,5 +150,45 @@ describe('WorkTime business logic', () => {
       settings
     );
     expect(csv).toContain('2026-12-14,Mon,09:00,13:00,14:00,19:44,240,344,60,584,09:44,224,"Release day"');
+  });
+
+  it('computes positive and negative balance hours for reference leave timing', () => {
+    const todayRec: AttendanceRecord = {
+      date: '2026-12-18',
+      morningIn: buildTimestampForDate('2026-12-18', '09:30'),
+      lunchOut: buildTimestampForDate('2026-12-18', '13:00'), // 3h 30m (210m)
+      lunchIn: buildTimestampForDate('2026-12-18', '14:00'),
+      dayOut: null,
+    };
+
+    // Leave early at 18:00 -> afternoon 4h (240m) -> total 450m vs 524m target = -74m (-1h 14m)
+    const early = calculateReferenceLeaveOutcome({
+      todayRecord: todayRec,
+      todayKey: '2026-12-18',
+      refMorningInHHMM: '09:30',
+      refLeaveHHMM: '18:00',
+      todayTargetMinutes: 524,
+      completedBeforeTodayMinutes: 0,
+      totalRequiredMinutes: 5760,
+      remainingUpcomingDaysAfterToday: 10,
+      infoLunchMinutes: 60,
+    });
+    expect(early?.projectedTodayMinutes).toBe(450);
+    expect(early?.balanceMinutes).toBe(-74);
+
+    // Leave late at 19:44 -> afternoon 5h 44m (344m) -> total 554m vs 524m target = +30m
+    const late = calculateReferenceLeaveOutcome({
+      todayRecord: todayRec,
+      todayKey: '2026-12-18',
+      refMorningInHHMM: '09:30',
+      refLeaveHHMM: '19:44',
+      todayTargetMinutes: 524,
+      completedBeforeTodayMinutes: 0,
+      totalRequiredMinutes: 5760,
+      remainingUpcomingDaysAfterToday: 10,
+      infoLunchMinutes: 60,
+    });
+    expect(late?.projectedTodayMinutes).toBe(554);
+    expect(late?.balanceMinutes).toBe(30);
   });
 });

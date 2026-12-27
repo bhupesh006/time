@@ -1,12 +1,16 @@
 import { AttendanceRecord, WorkSettings } from '../types';
 import { createDefaultSettings } from './workTime';
 
-const RECORDS_STORAGE_KEY = 'worktime_records_v1';
-const SETTINGS_STORAGE_KEY = 'worktime_settings_v1';
+const RECORDS_PREFIX = 'worktime_records_v1_';
+const SETTINGS_PREFIX = 'worktime_settings_v1_';
 
-export function loadRecords(): Record<string, AttendanceRecord> {
+function scopeKey(userId?: string | null): string {
+  return userId && userId.trim() ? userId.trim() : 'guest';
+}
+
+export function loadRecords(userId?: string | null): Record<string, AttendanceRecord> {
   try {
-    const raw = localStorage.getItem(RECORDS_STORAGE_KEY);
+    const raw = localStorage.getItem(`${RECORDS_PREFIX}${scopeKey(userId)}`);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
@@ -16,18 +20,26 @@ export function loadRecords(): Record<string, AttendanceRecord> {
   }
 }
 
-export function saveRecords(records: Record<string, AttendanceRecord>): void {
+export function saveRecords(records: Record<string, AttendanceRecord>, userId?: string | null): void {
   try {
-    localStorage.setItem(RECORDS_STORAGE_KEY, JSON.stringify(records));
+    localStorage.setItem(`${RECORDS_PREFIX}${scopeKey(userId)}`, JSON.stringify(records));
   } catch (err) {
     console.error('Failed to persist attendance records:', err);
   }
 }
 
-export function loadSettings(): WorkSettings {
+export function clearGuestRecords(): void {
+  try {
+    localStorage.removeItem(`${RECORDS_PREFIX}guest`);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSettings(userId?: string | null): WorkSettings {
   const defaults = createDefaultSettings();
   try {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const raw = localStorage.getItem(`${SETTINGS_PREFIX}${scopeKey(userId)}`);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return defaults;
@@ -48,9 +60,9 @@ export function loadSettings(): WorkSettings {
   }
 }
 
-export function saveSettings(settings: WorkSettings): void {
+export function saveSettings(settings: WorkSettings, userId?: string | null): void {
   try {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    localStorage.setItem(`${SETTINGS_PREFIX}${scopeKey(userId)}`, JSON.stringify(settings));
   } catch (err) {
     console.error('Failed to persist settings:', err);
   }

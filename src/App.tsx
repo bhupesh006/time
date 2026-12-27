@@ -9,7 +9,6 @@ import {
   LayoutDashboard,
   Menu,
   RefreshCw,
-  Settings as SettingsIcon,
   X,
 } from 'lucide-react';
 import { AttendanceRecord, PunchField, WorkSettings } from './types';
@@ -17,13 +16,17 @@ import {
   computeSmartMetrics,
   formatDateKey,
   formatMinutesAsDuration,
-  generateSampleDemoRecords,
   getNextExpectedPunch,
   PUNCH_LABELS,
 } from './utils/workTime';
-import { loadRecords, loadSettings, saveRecords, saveSettings } from './utils/storage';
 import {
-  clearRemoteAttendanceRecords,
+  clearGuestRecords,
+  loadRecords,
+  loadSettings,
+  saveRecords,
+  saveSettings,
+} from './utils/storage';
+import {
   deleteRemoteAttendanceRecord,
   getSupabaseClient,
   mergeRecordsForSync,
@@ -34,12 +37,10 @@ import {
 import { DashboardView } from './components/DashboardView';
 import { CalendarView } from './components/CalendarView';
 import { ReportsView } from './components/ReportsView';
-import { SettingsView } from './components/SettingsView';
 import { PunchEditModal } from './components/PunchEditModal';
-import { ConfirmDialog } from './components/ConfirmDialog';
 import { CloudSyncModal, SyncStatus } from './components/CloudSyncModal';
 
-type NavTab = 'dashboard' | 'calendar' | 'reports' | 'settings';
+type NavTab = 'dashboard' | 'calendar' | 'reports';
 
 const NAV_ITEMS: Array<{
   id: NavTab;
@@ -49,7 +50,6 @@ const NAV_ITEMS: Array<{
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'calendar', label: 'Calendar', icon: Calendar },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
-  { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
 
 export function App() {
@@ -57,11 +57,10 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [now, setNow] = useState<Date>(() => new Date());
   const [recordsByDate, setRecordsByDate] = useState<Record<string, AttendanceRecord>>(() =>
-    loadRecords()
+    loadRecords(null)
   );
-  const [settings, setSettings] = useState<WorkSettings>(() => loadSettings());
+  const [settings, setSettings] = useState<WorkSettings>(() => loadSettings(null));
   const [editingDateKey, setEditingDateKey] = useState<string | null>(null);
-  const [confirmDemoOpen, setConfirmDemoOpen] = useState(false);
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -72,9 +71,9 @@ export function App() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
-  // Keep refs to latest local state for async sync handlers
-  const recordsRef = useRef(recordsByDate);
-  recordsRef.current = recordsByDate;
+  const activeUserId = user?.id ?? null;
+  const userRef = useRef<User | null>(null);
+  userRef.current = user;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -84,14 +83,14 @@ export function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Persist records and settings to localStorage
+  // Persist records and settings scoped to active user
   useEffect(() => {
-    saveRecords(recordsByDate);
-  }, [recordsByDate]);
+    saveRecords(recordsByDate, activeUserId);
+  }, [recordsByDate, activeUserId]);
 
   useEffect(() => {
-    saveSettings(settings);
-  }, [settings]);
+    saveSettings(settings, activeUserId);
+  }, [settings, activeUserId]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -106,19 +105,34 @@ export function App() {
     setSyncStatus('syncing');
     setSyncError(null);
     try {
+      const userLocalRecords = loadRecords(activeUser.id);
+      const guestRecords = loadRecords(null);
+      const combinedLocal =
+        Object.keys(guestRecords).length > 0
+          ? mergeRecordsForSync(guestRecords, userLocalRecords).merged
+          : userLocalRecords;
+
       const remote = await pullRemoteState(client, activeUser);
-      const { merged, toPush } = mergeRecordsForSync(recordsRef.current, remote.records);
+      const { merged, toPush } = mergeRecordsForSync(combinedLocal, remote.records);
 
       if (toPush.length > 0) {
         await pushAttendanceRecords(client, activeUser.id, toPush);
       }
 
+      if (Object.keys(guestRecords).length > 0) {
+        clearGuestRecords();
+      }
+
       setRecordsByDate(merged);
+      saveRecords(merged, activeUser.id);
 
       if (remote.settings) {
         setSettings(remote.settings);
+        saveSettings(remote.settings, activeUser.id);
       } else {
-        await pushRemoteSettings(client, activeUser.id, settingsRef.current);
+        const userLocalSettings = loadSettings(activeUser.id);
+        setSettings(userLocalSettings);
+        await pushRemoteSettings(client, activeUser.id, userLocalSettings);
       }
 
       setSyncStatus('synced');
@@ -144,6 +158,8 @@ export function App() {
       const sessionUser = data.session?.user ?? null;
       setUser(sessionUser);
       if (sessionUser) {
+        setRecordsByDate(loadRecords(sessionUser.id));
+        setSettings(loadSettings(sessionUser.id));
         void syncWithCloud(sessionUser);
       } else {
         setSyncStatus('local');
@@ -152,10 +168,17 @@ export function App() {
 
     const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
       const nextUser = session?.user ?? null;
+      const prevUserId = userRef.current?.id ?? null;
       setUser(nextUser);
       if (nextUser) {
+        if (prevUserId !== nextUser.id) {
+          setRecordsByDate(loadRecords(nextUser.id));
+          setSettings(loadSettings(nextUser.id));
+        }
         void syncWithCloud(nextUser);
       } else {
+        setRecordsByDate(loadRecords(null));
+        setSettings(loadSettings(null));
         setSyncStatus('local');
       }
     });
@@ -273,7 +296,7 @@ export function App() {
     }
 
     setEditingDateKey(null);
-    showToast(`Attendance saved for ${updated.date}`);
+    showToast(`Saved for ${updated.date}`);
   };
 
   const handleDeleteRecord = (dateKey: string) => {
@@ -298,11 +321,16 @@ export function App() {
     }
 
     setEditingDateKey(null);
-    showToast(`Deleted attendance entry for ${dateKey}`);
+    showToast(`Deleted entry for ${dateKey}`);
   };
 
-  const handleUpdateSettings = (nextSettings: WorkSettings) => {
+  const handleCycleStartChange = (newStartDate: string) => {
+    const nextSettings: WorkSettings = {
+      ...settingsRef.current,
+      cycleStartDate: newStartDate,
+    };
     setSettings(nextSettings);
+
     const client = getSupabaseClient();
     if (client && user) {
       setSyncStatus('syncing');
@@ -316,65 +344,17 @@ export function App() {
           setSyncError(err instanceof Error ? err.message : 'Cloud settings save failed');
         });
     }
-    showToast('Settings saved');
+    showToast(`Day 1 set to ${newStartDate}`);
   };
 
-  const handleLoadDemoData = () => {
-    const demo = generateSampleDemoRecords(settings, todayKey);
-    const nowStamp = Date.now();
-    const stampedDemo: Record<string, AttendanceRecord> = {};
-    Object.keys(demo).forEach((k) => {
-      stampedDemo[k] = { ...demo[k], updatedAt: nowStamp };
-    });
-
-    setRecordsByDate((prev) => ({ ...prev, ...stampedDemo }));
-    const client = getSupabaseClient();
-    if (client && user) {
-      setSyncStatus('syncing');
-      pushAttendanceRecords(client, user.id, Object.values(stampedDemo))
-        .then(() => {
-          setSyncStatus('synced');
-          setLastSyncedAt(Date.now());
-        })
-        .catch((err) => {
-          setSyncStatus('error');
-          setSyncError(err instanceof Error ? err.message : 'Demo sync failed');
-        });
-    }
-    showToast('Sample demo attendance loaded');
-  };
-
-  const handleClearAllData = () => {
-    setRecordsByDate({});
-    const client = getSupabaseClient();
-    if (client && user) {
-      setSyncStatus('syncing');
-      clearRemoteAttendanceRecords(client, user.id)
-        .then(() => {
-          setSyncStatus('synced');
-          setLastSyncedAt(Date.now());
-        })
-        .catch((err) => {
-          setSyncStatus('error');
-          setSyncError(err instanceof Error ? err.message : 'Cloud clear failed');
-        });
-    }
-    showToast('All attendance records cleared');
-  };
-
-  const syncLabel =
-    syncStatus === 'syncing'
-      ? 'Syncing...'
-      : syncStatus === 'synced'
-      ? 'Cloud Synced'
-      : syncStatus === 'error'
-      ? 'Sync Error'
-      : 'Sync / Sign In';
+  const accountLabel = user
+    ? ((user.user_metadata?.full_name as string | undefined) || user.email || 'Account')
+    : 'Sign In / Sync';
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 lg:flex">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-slate-200 bg-white p-5 lg:flex">
+      <aside className="hidden w-60 shrink-0 flex-col justify-between border-r border-slate-200 bg-white p-5 lg:flex">
         <div>
           <div className="flex items-center gap-2.5 px-2">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white">
@@ -382,7 +362,7 @@ export function App() {
             </div>
             <div>
               <h1 className="text-base font-semibold tracking-tight text-slate-900">WorkTime</h1>
-              <p className="text-[11px] text-slate-500">Personal Hours Tracker</p>
+              <p className="text-[11px] text-slate-500">Hours Tracker</p>
             </div>
           </div>
 
@@ -410,29 +390,28 @@ export function App() {
         </div>
 
         <div className="space-y-3">
-          {/* Cloud Sync Button */}
+          {/* Account / Cloud Sync Button */}
           <button
             type="button"
             onClick={() => setCloudModalOpen(true)}
-            className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-left text-xs hover:bg-slate-50"
+            className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left text-xs hover:bg-slate-50"
           >
-            <span className="flex items-center gap-2 font-medium text-slate-700">
+            <span className="flex min-w-0 items-center gap-2 font-medium text-slate-700">
               {syncStatus === 'syncing' ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-slate-600" />
+                <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-600" />
               ) : user ? (
-                <Cloud className="h-3.5 w-3.5 text-emerald-600" />
+                <Cloud className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
               ) : (
-                <CloudOff className="h-3.5 w-3.5 text-slate-400" />
+                <CloudOff className="h-3.5 w-3.5 shrink-0 text-slate-400" />
               )}
-              {syncLabel}
+              <span className="truncate">{accountLabel}</span>
             </span>
-            <span className="text-[11px] text-slate-400">{user ? 'Manage' : 'Setup'}</span>
           </button>
 
           {/* Sidebar Cycle Quick Snapshot */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-600">Cycle Target</span>
+              <span className="font-medium text-slate-600">96h Target</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {metrics.progressPercent}%
               </span>
@@ -443,11 +422,8 @@ export function App() {
                 style={{ width: `${metrics.progressPercent}%` }}
               />
             </div>
-            <p className="mt-2.5 text-xs text-slate-600 tabular-nums">
+            <p className="mt-2 text-xs text-slate-600 tabular-nums">
               {formatMinutesAsDuration(metrics.totalCompletedMinutes)} / {settings.totalRequiredHours}h
-            </p>
-            <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-              Day {metrics.currentWorkingDayNumber} of {settings.totalRequiredDays}
             </p>
           </div>
         </div>
@@ -459,28 +435,23 @@ export function App() {
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white">
             <Clock3 className="h-4 w-4" />
           </div>
-          <div>
-            <span className="text-sm font-semibold text-slate-900">WorkTime</span>
-            <span className="ml-2 text-xs text-slate-500 tabular-nums">
-              {metrics.progressPercent}%
-            </span>
-          </div>
+          <span className="text-sm font-semibold text-slate-900">WorkTime</span>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setCloudModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+            className="inline-flex max-w-[140px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
           >
             {syncStatus === 'syncing' ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin text-slate-600" />
+              <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-600" />
             ) : user ? (
-              <Cloud className="h-3.5 w-3.5 text-emerald-600" />
+              <Cloud className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
             ) : (
-              <CloudOff className="h-3.5 w-3.5 text-slate-400" />
+              <CloudOff className="h-3.5 w-3.5 shrink-0 text-slate-400" />
             )}
-            <span>{user ? 'Synced' : 'Sync'}</span>
+            <span className="truncate">{user ? accountLabel : 'Sign In'}</span>
           </button>
 
           <button
@@ -497,7 +468,7 @@ export function App() {
       {/* Responsive Dropdown Navigation */}
       {mobileMenuOpen && (
         <div className="border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
-          <nav className="grid grid-cols-2 gap-2">
+          <nav className="grid grid-cols-3 gap-2">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -509,7 +480,7 @@ export function App() {
                     setActiveTab(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium ${
+                  className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium ${
                     active ? 'bg-slate-900 text-white' : 'bg-slate-50 text-slate-700'
                   }`}
                 >
@@ -524,7 +495,7 @@ export function App() {
 
       {/* Main Content */}
       <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 lg:py-8">
-        <div className="mx-auto max-w-6xl">
+        <div className="mx-auto max-w-5xl">
           {activeTab === 'dashboard' && (
             <DashboardView
               now={now}
@@ -533,9 +504,8 @@ export function App() {
               metrics={metrics}
               onRecordPunch={handleRecordPunch}
               onSaveManualRecord={handleSaveEditedRecord}
+              onCycleStartChange={handleCycleStartChange}
               onEditToday={() => setEditingDateKey(todayKey)}
-              onLoadDemoData={() => setConfirmDemoOpen(true)}
-              hasAnyRecords={Object.keys(recordsByDate).length > 0}
             />
           )}
 
@@ -551,15 +521,6 @@ export function App() {
           {activeTab === 'reports' && (
             <ReportsView recordsByDate={recordsByDate} settings={settings} />
           )}
-
-          {activeTab === 'settings' && (
-            <SettingsView
-              settings={settings}
-              onUpdateSettings={handleUpdateSettings}
-              onLoadDemoData={handleLoadDemoData}
-              onClearAllData={handleClearAllData}
-            />
-          )}
         </div>
       </main>
 
@@ -574,7 +535,7 @@ export function App() {
         onClose={() => setEditingDateKey(null)}
       />
 
-      {/* Cloud Sync & Auth Modal */}
+      {/* Account & Cloud Sync Modal */}
       <CloudSyncModal
         open={cloudModalOpen}
         user={user}
@@ -592,11 +553,25 @@ export function App() {
           const { error } = await client.auth.signInWithPassword({ email, password });
           if (error) throw error;
         }}
-        onSignUpPassword={async (email, password) => {
+        onSignUpPassword={async (email, password, fullName) => {
           const client = getSupabaseClient();
           if (!client) throw new Error('Supabase is not configured');
-          const { error } = await client.auth.signUp({ email, password });
+          const { data, error } = await client.auth.signUp({
+            email,
+            password,
+            options: {
+              emailRedirectTo: window.location.origin,
+              data: fullName ? { full_name: fullName } : undefined,
+            },
+          });
           if (error) throw error;
+          const alreadyExists = Boolean(
+            data.user && (!data.user.identities || data.user.identities.length === 0)
+          );
+          return {
+            signedInImmediately: Boolean(data.session),
+            alreadyExists,
+          };
         }}
         onSendMagicLink={async (email) => {
           const client = getSupabaseClient();
@@ -612,21 +587,11 @@ export function App() {
           if (!client) return;
           await client.auth.signOut();
           setUser(null);
+          setRecordsByDate(loadRecords(null));
+          setSettings(loadSettings(null));
           setSyncStatus('local');
           showToast('Signed out');
         }}
-      />
-
-      <ConfirmDialog
-        open={confirmDemoOpen}
-        title="Load Sample Demo Data"
-        message="Populate sample biometric attendance entries for prior working days in your current cycle? You can edit or clear them anytime in Settings."
-        confirmLabel="Load Demo Data"
-        onConfirm={() => {
-          setConfirmDemoOpen(false);
-          handleLoadDemoData();
-        }}
-        onCancel={() => setConfirmDemoOpen(false)}
       />
 
       {/* Toast Notification */}

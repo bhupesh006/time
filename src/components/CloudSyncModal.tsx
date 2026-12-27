@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { User } from '@supabase/supabase-js';
-import { Cloud, CloudOff, LogOut, RefreshCw, X } from 'lucide-react';
+import { Cloud, CloudOff, RefreshCw, UserPlus, X } from 'lucide-react';
 import {
   getSupabaseConfig,
   hasEnvSupabaseConfig,
@@ -8,6 +8,11 @@ import {
 } from '../utils/supabaseSync';
 
 export type SyncStatus = 'local' | 'syncing' | 'synced' | 'error';
+
+export interface SignUpResult {
+  signedInImmediately: boolean;
+  alreadyExists: boolean;
+}
 
 interface CloudSyncModalProps {
   open: boolean;
@@ -17,11 +22,26 @@ interface CloudSyncModalProps {
   lastSyncedAt: number | null;
   onClose: () => void;
   onSignInPassword: (email: string, password: string) => Promise<void>;
-  onSignUpPassword: (email: string, password: string) => Promise<void>;
+  onSignUpPassword: (email: string, password: string, fullName: string) => Promise<SignUpResult>;
   onSendMagicLink: (email: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onSyncNow: () => Promise<void>;
   onConfigSaved: () => void;
+}
+
+function formatAuthError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : 'Authentication failed';
+  const lower = raw.toLowerCase();
+  if (lower.includes('rate limit')) {
+    return 'Email rate limit reached on Supabase. In Supabase Dashboard → Authentication → Providers → Email, turn OFF "Confirm email" to allow instant account creation without email limits.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Email not confirmed yet. Check your inbox (or turn OFF "Confirm email" in Supabase Authentication → Providers → Email).';
+  }
+  if (lower.includes('invalid login credentials')) {
+    return 'Incorrect email or password.';
+  }
+  return raw;
 }
 
 export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
@@ -42,6 +62,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const envConfigured = hasEnvSupabaseConfig();
 
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'magic'>('signin');
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -58,12 +79,12 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     e.preventDefault();
     setError(null);
     if (!sbUrl.trim().startsWith('http') || !sbKey.trim()) {
-      setError('Enter a valid Supabase Project URL and Anon Key.');
+      setError('Enter a valid Supabase Project URL and Publishable Key.');
       return;
     }
     saveRuntimeSupabaseConfig(sbUrl, sbKey);
     setShowConfigForm(false);
-    setMessage('Supabase connection saved. You can now sign in.');
+    setMessage('Supabase connected. Sign in or create an account.');
     onConfigSaved();
   };
 
@@ -75,20 +96,32 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     try {
       if (authMode === 'magic') {
         await onSendMagicLink(email.trim());
-        setMessage('Magic sign-in link sent! Check your email inbox.');
+        setMessage('Magic link sent to your email.');
       } else if (authMode === 'signup') {
-        await onSignUpPassword(email.trim(), password);
-        setMessage('Account created! Check your email if confirmation is enabled.');
+        const res = await onSignUpPassword(email.trim(), password, fullName.trim());
+        if (res.alreadyExists) {
+          setError('An account with this email already exists. Please use Sign In.');
+        } else if (res.signedInImmediately) {
+          setMessage('Account created and signed in!');
+          onClose();
+        } else {
+          setMessage(
+            'Account created! Check your email to confirm before signing in (or disable "Confirm email" in Supabase Auth settings for instant signup).'
+          );
+        }
       } else {
         await onSignInPassword(email.trim(), password);
-        setMessage('Signed in and synced across devices.');
+        onClose();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed');
+      setError(formatAuthError(err));
     } finally {
       setBusy(false);
     }
   };
+
+  const displayName =
+    (user?.user_metadata?.full_name as string | undefined) || user?.email || '';
 
   return (
     <div
@@ -101,14 +134,18 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 text-slate-800">
-              {user ? <Cloud className="h-5 w-5 text-emerald-600" /> : <CloudOff className="h-5 w-5 text-slate-500" />}
+              {user ? (
+                <Cloud className="h-5 w-5 text-emerald-600" />
+              ) : (
+                <CloudOff className="h-5 w-5 text-slate-500" />
+              )}
             </div>
             <div>
               <h3 id="cloud-sync-title" className="text-base font-semibold text-slate-900">
-                Cloud Sync (Supabase)
+                Account &amp; Sync
               </h3>
               <p className="text-xs text-slate-500">
-                Sync attendance across your phone and office desktop
+                Each user has their own private attendance data
               </p>
             </div>
           </div>
@@ -116,33 +153,32 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-            aria-label="Close cloud sync modal"
+            aria-label="Close modal"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Connected User View */}
         {user ? (
           <div className="mt-5 space-y-4">
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-4 text-sm">
               <p className="text-xs font-medium uppercase tracking-wider text-emerald-700">
-                Signed In
+                Active Account
               </p>
-              <p className="mt-1 font-semibold text-slate-900">{user.email}</p>
-              <p className="mt-1 text-xs text-slate-600">
-                Status:{' '}
-                <strong className="font-medium">
-                  {syncStatus === 'syncing'
-                    ? 'Syncing...'
-                    : syncStatus === 'synced'
-                    ? 'Synced'
-                    : syncStatus === 'error'
-                    ? 'Sync error'
-                    : 'Local'}
-                </strong>
+              <p className="mt-1 font-semibold text-slate-900">{displayName}</p>
+              {displayName !== user.email && (
+                <p className="text-xs text-slate-600">{user.email}</p>
+              )}
+              <p className="mt-1.5 text-xs text-slate-600">
+                {syncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : syncStatus === 'synced'
+                  ? 'Synced'
+                  : syncStatus === 'error'
+                  ? 'Sync error'
+                  : 'Connected'}
                 {lastSyncedAt &&
-                  ` · Last synced ${new Date(lastSyncedAt).toLocaleTimeString([], {
+                  ` · ${new Date(lastSyncedAt).toLocaleTimeString([], {
                     hour: '2-digit',
                     minute: '2-digit',
                   })}`}
@@ -162,24 +198,33 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => void onSignOut()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                onClick={() => {
+                  setAuthMode('signup');
+                  setError(null);
+                  setMessage(null);
+                  void onSignOut();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
-                <LogOut className="h-4 w-4" />
-                Sign Out
+                <UserPlus className="h-4 w-4" />
+                Switch / Sign Out
               </button>
             </div>
           </div>
         ) : (
           <div className="mt-5 space-y-4">
             {!existingCfg || showConfigForm ? (
-              <form onSubmit={handleSaveConfig} className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4">
+              <form
+                onSubmit={handleSaveConfig}
+                className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4"
+              >
                 <p className="text-xs font-medium text-slate-700">
-                  Connect your Supabase Project (or set <code className="rounded bg-slate-200 px-1">VITE_SUPABASE_URL</code> &amp;{' '}
-                  <code className="rounded bg-slate-200 px-1">VITE_SUPABASE_ANON_KEY</code> when deploying).
+                  Connect your Supabase project to enable multi-user login and sync.
                 </p>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600">Supabase Project URL</label>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Supabase Project URL
+                  </label>
                   <input
                     type="url"
                     required
@@ -242,6 +287,20 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 </div>
 
                 <form onSubmit={handleAuthSubmit} className="space-y-3">
+                  {authMode === 'signup' && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600">Your Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="e.g. Bhupesh"
+                        className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                      />
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-medium text-slate-600">Email</label>
                     <input
@@ -249,7 +308,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@company.com"
+                      placeholder="you@example.com"
                       className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
                     />
                   </div>
@@ -277,7 +336,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     {busy
                       ? 'Please wait...'
                       : authMode === 'signin'
-                      ? 'Sign In & Sync'
+                      ? 'Sign In'
                       : authMode === 'signup'
                       ? 'Create Account'
                       : 'Send Magic Link'}

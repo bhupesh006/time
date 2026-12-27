@@ -199,7 +199,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ recordsByDate, setting
 
         {analytics.dailyChartData.length === 0 ? (
           <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 text-sm text-slate-500">
-            No completed working days yet. Punch all four events or load demo data to view analytics.
+            No completed working days yet.
           </div>
         ) : (
           <div className="h-72 w-full">

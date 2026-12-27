@@ -561,27 +561,70 @@ export function buildAttendanceCSV(
   return [headers.join(','), ...rows].join('\n');
 }
 
-export function generateSampleDemoRecords(settings: WorkSettings, todayKey: string): Record<string, AttendanceRecord> {
-  const cycleDays = generateCycleDays(settings).filter((d) => d.isWorkingDay && d.date < todayKey);
-  const samplePatterns = [
-    { mIn: '09:15', lOut: '13:05', lIn: '13:55', dOut: '18:55' }, // 3h50 + 5h00 = 8h50
-    { mIn: '09:30', lOut: '13:15', lIn: '14:00', dOut: '19:05' }, // 3h45 + 5h05 = 8h50
-    { mIn: '09:50', lOut: '13:20', lIn: '14:15', dOut: '18:40' }, // 3h30 + 4h25 = 7h55
-    { mIn: '09:00', lOut: '13:00', lIn: '13:45', dOut: '19:20' }, // 4h00 + 5h35 = 9h35
-    { mIn: '09:25', lOut: '13:10', lIn: '14:00', dOut: '19:00' }, // 3h45 + 5h00 = 8h45
-  ];
+export interface ReferenceLeaveOutcome {
+  projectedTodayMinutes: number;
+  balanceMinutes: number;
+  projectedRemainingCycleMinutes: number;
+  projectedUpcomingAvgMinutes: number;
+}
 
-  const records: Record<string, AttendanceRecord> = {};
-  cycleDays.forEach((day, idx) => {
-    const p = samplePatterns[idx % samplePatterns.length];
-    records[day.date] = {
-      date: day.date,
-      morningIn: buildTimestampForDate(day.date, p.mIn),
-      lunchOut: buildTimestampForDate(day.date, p.lOut),
-      lunchIn: buildTimestampForDate(day.date, p.lIn),
-      dayOut: buildTimestampForDate(day.date, p.dOut),
-      note: 'Sample demo entry',
-    };
-  });
-  return records;
+export function calculateReferenceLeaveOutcome(params: {
+  todayRecord: AttendanceRecord | undefined;
+  todayKey: string;
+  refMorningInHHMM: string;
+  refLeaveHHMM: string;
+  todayTargetMinutes: number;
+  completedBeforeTodayMinutes: number;
+  totalRequiredMinutes: number;
+  remainingUpcomingDaysAfterToday: number;
+  infoLunchMinutes: number;
+}): ReferenceLeaveOutcome | null {
+  const {
+    todayRecord,
+    todayKey,
+    refMorningInHHMM,
+    refLeaveHHMM,
+    todayTargetMinutes,
+    completedBeforeTodayMinutes,
+    totalRequiredMinutes,
+    remainingUpcomingDaysAfterToday,
+    infoLunchMinutes,
+  } = params;
+
+  const effectiveMorningIn =
+    todayRecord?.morningIn ?? buildTimestampForDate(todayKey, refMorningInHHMM);
+  const leaveTs = buildTimestampForDate(todayKey, refLeaveHHMM);
+  if (effectiveMorningIn == null || leaveTs == null) return null;
+
+  let projectedTodayMinutes = 0;
+  if (todayRecord?.morningIn != null && todayRecord.lunchOut != null && todayRecord.lunchIn != null) {
+    const morningMs = Math.max(0, todayRecord.lunchOut - todayRecord.morningIn);
+    const afternoonMs = Math.max(0, leaveTs - todayRecord.lunchIn);
+    projectedTodayMinutes = Math.floor((morningMs + afternoonMs) / 60000);
+  } else if (todayRecord?.morningIn != null && todayRecord.lunchOut != null && todayRecord.lunchIn == null) {
+    const morningMs = Math.max(0, todayRecord.lunchOut - todayRecord.morningIn);
+    const estLunchIn = todayRecord.lunchOut + infoLunchMinutes * 60000;
+    const afternoonMs = Math.max(0, leaveTs - estLunchIn);
+    projectedTodayMinutes = Math.floor((morningMs + afternoonMs) / 60000);
+  } else {
+    const grossMinutes = Math.floor(Math.max(0, leaveTs - effectiveMorningIn) / 60000);
+    projectedTodayMinutes = Math.max(0, grossMinutes - infoLunchMinutes);
+  }
+
+  const balanceMinutes = projectedTodayMinutes - todayTargetMinutes;
+  const projectedRemainingCycleMinutes = Math.max(
+    0,
+    totalRequiredMinutes - (completedBeforeTodayMinutes + projectedTodayMinutes)
+  );
+  const projectedUpcomingAvgMinutes =
+    remainingUpcomingDaysAfterToday > 0
+      ? Math.ceil(projectedRemainingCycleMinutes / remainingUpcomingDaysAfterToday)
+      : 0;
+
+  return {
+    projectedTodayMinutes,
+    balanceMinutes,
+    projectedRemainingCycleMinutes,
+    projectedUpcomingAvgMinutes,
+  };
 }
